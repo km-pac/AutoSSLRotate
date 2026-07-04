@@ -50,8 +50,13 @@ SSL_MAP = {
 # Get all Load Balancer ARNs
 def get_all_lb_arns():
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    lbs = elbv2.describe_load_balancers()['LoadBalancers']
-    return [lb['LoadBalancerArn'] for lb in lbs]
+    load_balancers = elbv2.describe_load_balancers()['LoadBalancers']
+    load_balancers_arns = []
+    
+    for load_balancer in load_balancers:
+        load_balancers_arns.append(load_balancer['LoadBalancerArn'])
+
+    return load_balancers_arns 
 
 # Extract listener arns for all load balancers by SSL domain
 def get_listener_arns_by_domain(load_balancer_arns, domains):
