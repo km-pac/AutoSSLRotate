@@ -84,9 +84,15 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
     return DOMAIN_LISTENER_ARN_MAP
 
 # Update Listener certs per SSL domain cert
-def add_listener_cert_by_domain():
+def add_listener_cert_by_domain(listener_arns_map, ssl_map):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    acm = boto3.client('acm', region_name=AWS_REGION)
+    
+    for domain, listener_arns in listener_arns_map.items():
+        for listener_arn in listener_arns:
+            elbv2.add_listener_certificates(
+                ListenerArn=listener_arn,
+                Certificates=[{'CertificateArn': ssl_map[domain][2]}]
+            ) 
 
 
 
