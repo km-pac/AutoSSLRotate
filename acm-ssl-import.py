@@ -29,22 +29,23 @@ def import_to_acm(certificate, private_key, chain, cert_arn=None):
 
 
 # GODADDY API KEY from AWS SECRETS MANAGER
-# GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
+#GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
 
 
 # SSL CERTIFICATE ID and PRIVKEY mapping
-#SSL_PRIVKEY_MAP = {
-#    "hmiqljw2ts2iihmabzks8rpglfj9zvo5": get_secret("privkey/tinbo.ph"),
-#    "eicodd7p9fzvmbenauhisvsqltoolgcr": get_secret("privkey/pldtglobal.com"),
-#    "qhm6joxezs8tbonmozwuxxgxyita5s2f": get_secret("privkey/vortex.ph")
-#}
+SSL_MAP = {
+    "*.tinbo.ph": ["hmiqljw2ts2iihmabzks8rpglfj9zvo5", get_secret("privkey/tinbo.ph")],
+    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", get_secret("privkey/pldtglobal.com")],
+    "*.vortex.ph": ["qhm6joxezs8tbonmozwuxxgxyita5s2f", get_secret("privkey/vortex.ph")]
+}
 
+# Pull updated SSL configuration from GoDaddy and import it to ACM
+#for domain, [cert_id, private_key] in SSL_MAP.items():
+#    print(f"Processing {domain}...")
+#    pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
+#    arn = import_to_acm(pem_cert, private_key, chain_cert)
+#    SSL_MAP[domain].append(arn)
 
-#for cert_id, PRIVATE_KEY in SSL_PRIVKEY_MAP.items():
-#    print(f"Processing {DOMAINS[count]}...")
-#    PEM_CERT, CHAIN_CERT = get_godaddy_cert(cert_id, GODADDY_API_KEY)
-#    arn = import_to_acm(PEM_CERT, PRIVATE_KEY, CHAIN_CERT)
-#    print(f"  Imported: {arn}")
 
 # Get all Load Balancer ARNs
 def get_all_lb_arns():
@@ -52,38 +53,39 @@ def get_all_lb_arns():
     lbs = elbv2.describe_load_balancers()['LoadBalancers']
     return [lb['LoadBalancerArn'] for lb in lbs]
 
-# Map SSL domain cert to listeners for all load balancers
-def get_listener_arns_by_domain(lbs, domain):
+# Extract listener arns for all load balancers by SSL domain
+def get_listener_arns_by_domain(load_balancer_arns, domains):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
     acm = boto3.client('acm', region_name=AWS_REGION)
-    matched_listeners = []
+    DOMAIN_LISTENER_ARN_MAP = {}
 
-    for lb_arn in LOAD_BALANCERS:
-        listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
-        for listener in listeners:
-            if listener['Port'] == 80:
-                continue
-            listener_arn = listener['ListenerArn']
-            certs = elbv2.describe_listener_certificates(ListenerArn=listener_arn).get('Certificates', [])
+    for domain in domains:
+        for lb_arn in load_balancer_arns:
+            listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
+            for listener in listeners:
+                if listener['Port'] == 80:
+                    continue
+                listener_arn = listener['ListenerArn']
+                certs = elbv2.describe_listener_certificates(ListenerArn=listener_arn).get('Certificates', [])
 
-            for cert in certs:
-                cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
-                if cert_detail.get('DomainName') == domain:
-                    matched_listeners.append(listener_arn)
-                    break
+                for cert in certs:
+                    cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
+                    if cert_detail.get('DomainName') == domain:
+                        DOMAIN_LISTENER_ARN_MAP.setdefault(domain, []).append(listener_arn)
+                        break
 
-    return set(matched_listeners)
+    return DOMAIN_LISTENER_ARN_MAP
 
 # Update Listener certs per SSL domain cert
-# FUNCTION GOES HERE
+def add_listener_cert_by_domain():
+    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
+    acm = boto3.client('acm', region_name=AWS_REGION)
 
-domains = ["*.tinbo.ph","*.pldtglobal.com","*.vortex.ph"]
-LOAD_BALANCERS = get_all_lb_arns()
 
-for domain in domains:
-    listener_arns = get_listener_arns_by_domain(LOAD_BALANCERS, domain)
-    for arn in listener_arns:
-        print(domain, arn)
+
+load_balancer_arns = get_all_lb_arns()
+
+DOMAIN_LISTENER_ARN_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
 
 
 
