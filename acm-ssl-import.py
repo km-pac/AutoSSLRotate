@@ -59,13 +59,15 @@ def get_all_lb_arns():
     return load_balancers_arns 
 
 # Extract listener arns for all load balancers by SSL domain
-def get_listener_arns_by_domain(load_balancer_arns, domains):
+def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
     acm = boto3.client('acm', region_name=AWS_REGION)
     DOMAIN_LISTENER_ARN_MAP = {}
 
-    for domain in domains:
+    for domain in ssl_map:
         for lb_arn in load_balancer_arns:
+            print(domain)
+            print(lb_arn)
             listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
             for listener in listeners:
                 if listener['Port'] == 80:
