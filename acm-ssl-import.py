@@ -29,7 +29,7 @@ def import_to_acm(certificate, private_key, chain, cert_arn=None):
 
 
 # GODADDY API KEY from AWS SECRETS MANAGER
-#GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
+GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
 
 
 # SSL CERTIFICATE ID and PRIVKEY mapping
@@ -38,14 +38,6 @@ SSL_MAP = {
     "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", get_secret("privkey/pldtglobal.com")],
     "*.vortex.ph": ["qhm6joxezs8tbonmozwuxxgxyita5s2f", get_secret("privkey/vortex.ph")]
 }
-
-# Pull updated SSL configuration from GoDaddy and import it to ACM
-#for domain, [cert_id, private_key] in SSL_MAP.items():
-#    print(f"Processing {domain}...")
-#    pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
-#    arn = import_to_acm(pem_cert, private_key, chain_cert)
-#    SSL_MAP[domain].append(arn)
-
 
 # Get all Load Balancer ARNs
 def get_all_lb_arns():
@@ -66,8 +58,6 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
 
     for domain in ssl_map:
         for lb_arn in load_balancer_arns:
-            print(domain)
-            print(lb_arn)
             listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
             for listener in listeners:
                 if listener['Port'] == 80:
@@ -84,136 +74,44 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
     return DOMAIN_LISTENER_ARN_MAP
 
 # Update Listener certs per SSL domain cert
-def add_listener_cert_by_domain(listener_arns_map, ssl_map):
+def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
+    acm = boto3.client('acm', region_name=AWS_REGION)
     
     for domain, listener_arns in listener_arns_map.items():
+        certificate_arn = ssl_map[domain][2]
         for listener_arn in listener_arns:
             elbv2.add_listener_certificates(
                 ListenerArn=listener_arn,
-                Certificates=[{'CertificateArn': ssl_map[domain][2]}]
-            ) 
+                Certificates=[{'CertificateArn': certificate_arn}]
+            )
+            print(f"Added cert {domain} to listener {listener_arn}")
+            
+            listener = elbv2.describe_listeners(ListenerArns=[listener_arn])['Listeners'][0] 
+            default_cert_arn = listener['Certificates'][0]['CertificateArn']
+            cert_detail = acm.describe_certificate(CertificateArn=default_cert_arn)['Certificate']
+            default_domain = cert_detail.get('DomainName')
+ 
+            if domain == default_domain:         
+                elbv2.modify_listener(
+                    ListenerArn=listener_arn,
+                    Certificates=[{'CertificateArn': certificate_arn}]
+                )
+                print(f"Replaced default cert {domain} on listener {listener_arn}")
 
 
+# Pull updated SSL configuration from GoDaddy and import it to ACM
+for domain, [cert_id, private_key] in SSL_MAP.items():
+    print(f"Processing {domain}...")
+    pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
+    certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
+    SSL_MAP[domain].append(certificate_arn)
 
 load_balancer_arns = get_all_lb_arns()
+print("Load Balancers detected:")
+for count, load_balancer_arn in enumerate(load_balancer_arns):
+    print(f"\t{count}: {load_balancer_arn}")
 
 DOMAIN_LISTENER_ARN_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# List ALL certificates within ACM
-acm = boto3.client('acm', region_name=AWS_REGION)
-response = acm.list_certificates()
-for cert in response['CertificateSummaryList']:
-    print(f"{cert['DomainName']} >> {cert['CertificateArn']}")
-
-
-
-def list_lb_listeners(lb_arn):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
-    for listener in listeners:
-        print(f"Port: {listener['Port']} -> {listener['ListenerArn']}")
-        print(f"Cert: {listener.get('Certificates', [{}])[0].get('CertificateArn', 'None')}")
-
-list_lb_listeners("arn:aws:elasticloadbalancing:us-east-1:123456789:loadbalancer/app/my-lb/xxx")
-
-def update_lb_cert(listener_arn, new_cert_arn):
-    elbv2 = boto3.client('elbv2', region_name='us-east-1')
-    elbv2.modify_listener(
-        ListenerArn=listener_arn,
-        Certificates=[{'CertificateArn': new_cert_arn}]
-    )
-    print(f"Updated listener {listener_arn} with cert {new_cert_arn}")
-
-update_lb_cert(
-    "arn:aws:elasticloadbalancing:us-east-1:123456789:listener/app/my-lb/xxx/yyy",
-    "arn:aws:acm:us-east-1:123456789:certificate/zzz"
-)
-
-def add_lb_cert(listener_arn, cert_arn):
-    elbv2 = boto3.client('elbv2', region_name='us-east-1')
-    elbv2.add_listener_certificates(
-        ListenerArn=listener_arn,
-        Certificates=[{'CertificateArn': cert_arn}]
-    )
-    print(f"Added cert {cert_arn} to listener {listener_arn}")
-
-add_lb_cert(
-    "arn:aws:elasticloadbalancing:us-east-1:123456789:listener/app/my-lb/xxx/yyy",
-    "arn:aws:acm:us-east-1:123456789:certificate/zzz"
-)
-
-
-
-def update_lb_cert(lb_arn, new_cert_arn):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
-    for listener in listeners:
-        elbv2.modify_listener(
-            ListenerArn=listener['ListenerArn'],
-            Certificates=[{'CertificateArn': new_cert_arn}]
-        )
-        print(f"  Updated LB: {lb_arn.split('/')[-2]} -> {new_cert_arn}")
-
-
-def list_cert_resources(cert_arn):
-    acm = boto3.client('acm', region_name=AWS_REGION)
-    cert = acm.describe_certificate(CertificateArn=cert_arn)['Certificate']
-    resources = cert.get('InUseBy', [])
-    if resources:
-        for resource in resources:
-            print(f"  {resource}")
-    else:
-        print("  No associated resources")
-
-def add_lb_cert(listener_arn, cert_arn):
-    elbv2 = boto3.client('elbv2', region_name='us-east-1')
-    elbv2.add_listener_certificates(
-        ListenerArn=listener_arn,
-        Certificates=[{'CertificateArn': cert_arn}]
-    )
-    print(f"Added cert {cert_arn} to listener {listener_arn}")
-
-def remove_expired_listener_certs(lb_arn):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    acm = boto3.client('acm', region_name=AWS_REGION)
-
-    listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
-    for listener in listeners:
-        listener_arn = listener['ListenerArn']
-        certs = elbv2.describe_listener_certificates(ListenerArn=listener_arn)['Certificates']
-
-        for cert in certs:
-            cert_arn = cert['CertificateArn']
-            is_default = cert.get('IsDefault', False)
-            cert_detail = acm.describe_certificate(CertificateArn=cert_arn)['Certificate']
-            status = cert_detail['Status']
-
-            if status == 'EXPIRED':
-                if is_default:
-                    print(f"\tSkipped default expired cert (replace manually): {cert_arn}")
-                else:
-                    elbv2.remove_listener_certificates(
-                        ListenerArn=listener_arn,
-                        Certificates=[{'CertificateArn': cert_arn}]
-                    )
-                    print(f"  Removed expired cert: {cert_arn}")
-
-
-
-
-
+modify_listener_cert_by_domain(DOMAIN_LISTENER_ARN_MAP, SSL_MAP)
