@@ -1,6 +1,7 @@
 import boto3
 import requests
 import json
+from datetime import datetime, timezone
 
 AWS_REGION = "ap-southeast-1"
 
@@ -54,7 +55,9 @@ def get_all_lb_arns():
 def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
     acm = boto3.client('acm', region_name=AWS_REGION)
+
     DOMAIN_LISTENER_ARN_MAP = {}
+    threshold_days = 30
 
     for domain in ssl_map:
         for lb_arn in load_balancer_arns:
@@ -67,7 +70,9 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
 
                 for cert in certs:
                     cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
-                    if cert_detail.get('DomainName') == domain:
+                    expiry = cert_detail.get('NotAfter')
+                    days_remaining = (expiry.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days
+                    if cert_detail.get('DomainName') == domain and days_remaining <= threshold_days:
                         DOMAIN_LISTENER_ARN_MAP.setdefault(domain, []).append(listener_arn)
                         break
 
