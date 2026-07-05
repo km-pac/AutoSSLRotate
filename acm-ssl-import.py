@@ -84,7 +84,14 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
     acm = boto3.client('acm', region_name=AWS_REGION)
     
     for domain, listener_arns in listener_arns_map.items():
-        certificate_arn = ssl_map[domain][2]
+        print(f"Processing {domain}...")
+        
+        cert_id = ssl_map[domain][0]
+        private_key = ssl_map[domain][1]
+        
+        pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
+        certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
+        
         for listener_arn in listener_arns:
             elbv2.add_listener_certificates(
                 ListenerArn=listener_arn,
@@ -106,11 +113,11 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
 
 
 # Pull updated SSL configuration from GoDaddy and import it to ACM
-for domain, [cert_id, private_key] in SSL_MAP.items():
-    print(f"Processing {domain}...")
-    pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
-    certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
-    SSL_MAP[domain].append(certificate_arn)
+#for domain, [cert_id, private_key] in SSL_MAP.items():
+#    print(f"Processing {domain}...")
+#    pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
+#    certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
+#    SSL_MAP[domain].append(certificate_arn)
 
 load_balancer_arns = get_all_lb_arns()
 print("Load Balancers detected:")
