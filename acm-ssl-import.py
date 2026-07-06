@@ -1,3 +1,11 @@
+"""
+Author: KYLE MELVIN PACIS 
+Description:
+    Automated SSL Certificate Rotation for AWS ALB via GoDaddy API
+
+    Automates SSL renewal on AWS ALBs by detecting expiring certificates, fetching renewed certs from GoDaddy, importing them into ACM, and attaching them to the affected listeners.
+"""
+
 import boto3
 import requests
 import json
