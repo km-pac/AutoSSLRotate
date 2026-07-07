@@ -51,6 +51,21 @@ resource "aws_acm_certificate" "pldtglobal_cert" {
 #  certificate_chain = file("${path.module}/certs/vortex-chain.pem")
 #}
 
+resource "aws_instance" "testserver" {
+  ami           = var.ami_id 
+  instance_type = "t3.micro"
+  subnet_id     = var.subnet_ids[0]   
+
+  vpc_security_group_ids = [var.ec2_sg]
+
+  user_data = <<-EOF
+    #!/bin/bash
+    sed -i 's|PasswordAuthentication no|PasswordAuthentication yes|g' /etc/ssh/sshd_config
+    systemctl restart sshd
+  EOF
+}
+
+
 resource "aws_security_group" "lb_sg" {
   name        = "lb-security-group"
   description = "Security group for load balancers"

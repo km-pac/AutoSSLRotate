@@ -18,6 +18,16 @@ variable "subnet_ids" {
   type        = list(string)
 }
 
+variable "ami_id" {
+  description = "AMI ID of EC2 Instance"
+  type        = string
+}
+
+variable "ec2_sg" {
+  description = "SG of EC2 Instance"
+  type        = string
+}
+
 variable "target01_group_arn" {
   description = "ARN of the target group to forward traffic to"
   type        = string
