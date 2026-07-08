@@ -59,6 +59,7 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
     acm = boto3.client('acm', region_name=AWS_REGION)
 
     domain_listener_arn_map = {}
+    expired_certs_listener_map = {}
     threshold_days = 30
 
     for domain in ssl_map:
@@ -74,11 +75,19 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
                     cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
                     expiry = cert_detail.get('NotAfter')
                     days_remaining = (expiry.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days
+
+                    # Checks whether the cert is in EXPIRED status
+                    if cert_detail.get('Status') == 'EXPIRED':
+                        expired_certs_listener_map.setdefault(listener_arn, []).append(cert['CertificateArn'])
+
+                    # Checks whether the cert is for the domain and is expiring within the threshold
                     if cert_detail.get('DomainName') == domain and days_remaining <= threshold_days:
                         domain_listener_arn_map.setdefault(domain, []).append(listener_arn)
-                        break
+                        break                    
 
-    return domain_listener_arn_map
+    return domain_listener_arn_map, expired_certs_listener_map
+
+
 
 # For each expiring domain, fetches a renewed cert from GoDaddy, imports it to ACM,
 # then attaches it to all affected listeners. If the expiring cert is the default cert
@@ -123,6 +132,19 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
                 print(f"\tACTION: Replaced default cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
 
 
+# def delete_certs_from_listener(expired_):
+#     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
+
+#     for cert_arn in cert_arns:
+
+
+#     elbv2.remove_listener_certificates(
+#         ListenerArn=listener_arn,
+#         Certificates=[{'CertificateArn': arn} for arn in cert_arns]
+#     )
+#     print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
+                
+    
 
 # GODADDY API KEY from AWS SECRETS MANAGER
 GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
@@ -141,6 +163,8 @@ print("\nLoad Balancers detected:")
 for count, load_balancer_arn in enumerate(load_balancer_arns):
     print(f"\t{count}: {load_balancer_arn}")
 
-DOMAIN_LISTENER_ARN_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
+DOMAIN_LISTENER_ARN_MAP, EXPIRED_CERT_LISTENER_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
+
+print(EXPIRED_CERT_LISTENER_MAP)
 
 modify_listener_cert_by_domain(DOMAIN_LISTENER_ARN_MAP, SSL_MAP)
