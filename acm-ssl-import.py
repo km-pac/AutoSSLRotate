@@ -131,20 +131,17 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
                 )
                 print(f"\tACTION: Replaced default cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
 
+# Remove certs in expired state
+def delete_certs_from_listener(expired_certs_listener_map):
+    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
 
-# def delete_certs_from_listener(expired_):
-#     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
+    for listener_arn, cert_arns in expired_certs_listener_map.items():
+        elbv2.remove_listener_certificates(
+            ListenerArn=listener_arn,
+            Certificates=[{'CertificateArn': arn} for arn in cert_arns]
+        )
+        print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
 
-#     for cert_arn in cert_arns:
-
-
-#     elbv2.remove_listener_certificates(
-#         ListenerArn=listener_arn,
-#         Certificates=[{'CertificateArn': arn} for arn in cert_arns]
-#     )
-#     print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
-                
-    
 
 # GODADDY API KEY from AWS SECRETS MANAGER
 GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
