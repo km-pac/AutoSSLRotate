@@ -87,8 +87,6 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
 
     return domain_listener_arn_map, expired_certs_listener_map
 
-
-
 # For each expiring domain, fetches a renewed cert from GoDaddy, imports it to ACM,
 # then attaches it to all affected listeners. If the expiring cert is the default cert
 # on the listener, it also replaces the default cert with the renewed one
@@ -135,6 +133,7 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
 def delete_certs_from_listener(expired_certs_listener_map):
     elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
 
+    # Remove all expired certs per listener
     for listener_arn, cert_arns in expired_certs_listener_map.items():
         elbv2.remove_listener_certificates(
             ListenerArn=listener_arn,
@@ -142,6 +141,8 @@ def delete_certs_from_listener(expired_certs_listener_map):
         )
         print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
 
+
+############ MAIN STARTS HERE ############
 
 # GODADDY API KEY from AWS SECRETS MANAGER
 GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
@@ -154,6 +155,7 @@ SSL_MAP = {
     "*.vortex.ph": ["qhm6joxezs8tbonmozwuxxgxyita5s2f", get_secret("privkey/vortex.ph")]
 }
 
+# Extract all the LB in the configured region
 load_balancer_arns = get_all_lb_arns()
 
 print("\nLoad Balancers detected:")
