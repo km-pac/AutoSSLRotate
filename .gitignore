@@ -1,1 +1,12 @@
 /autoSSL.txt
+ignore.pem
+
+# Local .terraform path
+.terraform/
+
+# .tfstate files (which contain sensitive passwords/secrets)
+*.tfstate
+*.tfstate.backup
+.terraform.tfstate.lock.info
+
+
