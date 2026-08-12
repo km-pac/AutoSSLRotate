@@ -1,7 +1,7 @@
 locals {
   cert_a = "arn:aws:acm:${var.region}:${var.account_id}:certificate/12d83bc7-e371-4210-b37e-1748b9de867c"
-  cert_b = aws_acm_certificate.pldtglobal_cert.arn
-  #cert_b = "arn:aws:acm:${var.region}:${var.account_id}:certificate/1eca3f7f-97cf-41a6-bd79-1990e6516bc0"
+  #cert_b = aws_acm_certificate.pldtglobal_cert.arn
+  cert_b = "arn:aws:acm:${var.region}:${var.account_id}:certificate/1eca3f7f-97cf-41a6-bd79-1990e6516bc0"
   cert_c = "arn:aws:acm:${var.region}:${var.account_id}:certificate/08d1047e-a2fe-43c8-8df9-7c599e06f736"
 }
 
@@ -15,11 +15,11 @@ data "aws_secretsmanager_secret_version" "pldtglobal_private_key_id" {
   secret_id = data.aws_secretsmanager_secret.pldtglobal_private_key_md.id
 }
 
-resource "aws_acm_certificate" "pldtglobal_cert" {
-  private_key       = data.aws_secretsmanager_secret_version.pldtglobal_private_key_id.secret_string
-  certificate_body  = file("${path.module}/certs/pldtglobal-cert.pem")
-  certificate_chain = file("${path.module}/certs/pldtglobal-chain.pem")
-}
+#resource "aws_acm_certificate" "pldtglobal_cert" {
+#  private_key       = data.aws_secretsmanager_secret_version.pldtglobal_private_key_id.secret_string
+#  certificate_body  = file("${path.module}/certs/pldtglobal-cert.pem")
+#  certificate_chain = file("${path.module}/certs/pldtglobal-chain.pem")
+#}
 
 # TINBO expiring cert import
 #data "aws_secretsmanager_secret" "tinbo_private_key_md" {
