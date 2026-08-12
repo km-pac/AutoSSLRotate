@@ -188,3 +188,6 @@ resource "aws_lb_listener_certificate" "lb2_443_cert_c" {
   listener_arn    = aws_lb_listener.lb2_443.arn
   certificate_arn = local.cert_c
 }
+
+
+#TEST COMMIT FROM TEST SERVER
