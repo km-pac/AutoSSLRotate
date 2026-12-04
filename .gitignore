@@ -4,6 +4,7 @@ ignore.pem
 /.venv
 logs*
 *.pyc
+profile_init_cli.sh
 
 # Local .terraform path
 .terraform/
