@@ -6,12 +6,26 @@ Description:
     Automates SSL renewal on AWS ALBs by detecting expiring certificates, fetching renewed certs from GoDaddy, importing them into ACM, and attaching them to the affected listeners.
 """
 
+import sys
 import boto3
 import requests
 import json
 from datetime import datetime, timezone
+from botocore.exceptions import ClientError, BotoCoreError
 
 AWS_REGION = "ap-southeast-1"
+
+# SAFE MODE: when True, nothing is written to AWS. Write calls are only printed.
+DRY_RUN = True
+
+# Errors collected during the run. A failure on one item is logged here and the run continues.
+ERRORS = []
+
+# Logs an error without stopping the run
+def log_error(context, error):
+    message = f"{context}: {type(error).__name__}: {error}"
+    ERRORS.append(message)
+    print(f"\tERROR: {message}")
 
 # Retrieves secret value from AWS Secrets Manager
 def get_secret(secret_name):
@@ -22,9 +36,17 @@ def get_secret(secret_name):
 def get_godaddy_cert(cert_id, api_key):
     url = f"https://api.godaddy.com/v1/certificates/{cert_id}/download"
     headers = {"Authorization": api_key}
-    data = requests.get(url, headers=headers).json()
-    certificate = data['pems']['certificate']
-    chain = data['pems']['intermediate'] + "\n" + data['pems']['root']
+    try:
+        response = requests.get(url, headers=headers, timeout=30)
+        response.raise_for_status()
+        data = response.json()
+        certificate = data['pems']['certificate']
+        chain = data['pems']['intermediate'] + "\n" + data['pems']['root']
+    except requests.exceptions.RequestException as e:
+        # Only the status/error type is reported. Headers (API key) are never printed
+        raise RuntimeError(f"GoDaddy request failed for cert {cert_id}: {type(e).__name__}") from e
+    except (ValueError, KeyError, TypeError) as e:
+        raise RuntimeError(f"Unexpected GoDaddy response for cert {cert_id}: {type(e).__name__}") from e
     return certificate, chain
 
 # Imports a certificate into ACM. If cert_arn is provided, reimports to the same ARN. Renewal process
@@ -64,21 +86,42 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
 
     for domain in ssl_map:
         for lb_arn in load_balancer_arns:
-            listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
+            try:
+                listeners = elbv2.describe_listeners(LoadBalancerArn=lb_arn)['Listeners']
+            except (ClientError, BotoCoreError) as e:
+                log_error(f"describe_listeners failed for {lb_arn}", e)
+                continue
+
             for listener in listeners:
                 if listener['Port'] == 80:
                     continue
                 listener_arn = listener['ListenerArn']
-                certs = elbv2.describe_listener_certificates(ListenerArn=listener_arn).get('Certificates', [])
+
+                try:
+                    certs = elbv2.describe_listener_certificates(ListenerArn=listener_arn).get('Certificates', [])
+                except (ClientError, BotoCoreError) as e:
+                    log_error(f"describe_listener_certificates failed for {listener_arn}", e)
+                    continue
 
                 for cert in certs:
-                    cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
-                    expiry = cert_detail.get('NotAfter')
-                    days_remaining = (expiry.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days
+                    # ACM can only describe ACM certs (e.g. skip IAM server certificates)
+                    if ":acm:" not in cert['CertificateArn']:
+                        print(f"\tSKIPPED non-ACM cert on listener {listener_arn}: {cert['CertificateArn']}")
+                        continue
+
+                    try:
+                        cert_detail = acm.describe_certificate(CertificateArn=cert['CertificateArn'])['Certificate']
+                        expiry = cert_detail.get('NotAfter')
+                        days_remaining = (expiry.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)).days
+                    except (ClientError, BotoCoreError, AttributeError) as e:
+                        log_error(f"describe_certificate failed for {cert['CertificateArn']}", e)
+                        continue
 
                     # Checks whether the cert is in EXPIRED status
                     if cert_detail.get('Status') == 'EXPIRED':
-                        expired_certs_listener_map.setdefault(listener_arn, []).append(cert['CertificateArn'])
+                        expired_list = expired_certs_listener_map.setdefault(listener_arn, [])
+                        if cert['CertificateArn'] not in expired_list:
+                            expired_list.append(cert['CertificateArn'])
 
                     # Checks whether the cert is for the domain and is expiring within the threshold
                     if cert_detail.get('DomainName') == domain and days_remaining <= threshold_days:
@@ -97,37 +140,57 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
     for domain, listener_arns in listener_arns_map.items():
         print(f"\nProcessing {domain}...")
         
-        cert_id = ssl_map[domain][0]
-        private_key = ssl_map[domain][1]
-        
-        pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
-        certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
+        # If the download or import fails, skip this domain and keep processing the others
+        try:
+            cert_id = ssl_map[domain][0]
+            private_key = ssl_map[domain][1]
+
+            if DRY_RUN:
+                print(f"\t[DRY RUN] Would download GoDaddy cert {cert_id} and import it to ACM")
+                certificate_arn = "<new-acm-cert-arn>"
+            else:
+                pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
+                certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
+        except (ClientError, BotoCoreError, RuntimeError, KeyError, IndexError) as e:
+            log_error(f"Skipping {domain}: could not obtain/import renewed cert", e)
+            continue
         
         for listener_arn in listener_arns:
-            lb = listener_arn.split("/")[2]
-            lb_id = listener_arn.split("/")[3]
-            listener_id = listener_arn.split("/")[4]
+            # If any step fails for a listener, skip the rest of that listener and move on
+            try:
+                lb = listener_arn.split("/")[2]
+                lb_id = listener_arn.split("/")[3]
+                listener_id = listener_arn.split("/")[4]
 
-            # Attach the new cert to the listener
-            elbv2.add_listener_certificates(
-                ListenerArn=listener_arn,
-                Certificates=[{'CertificateArn': certificate_arn}]
-            )
-            print(f"\tACTION: Added cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
-            
-            # Check if the expiring cert is the default cert on the listener
-            listener = elbv2.describe_listeners(ListenerArns=[listener_arn])['Listeners'][0] 
-            default_cert_arn = listener['Certificates'][0]['CertificateArn']
-            cert_detail = acm.describe_certificate(CertificateArn=default_cert_arn)['Certificate']
-            default_domain = cert_detail.get('DomainName')
+                # Attach the new cert to the listener
+                if DRY_RUN:
+                    print(f"\t[DRY RUN] Would add cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
+                else:
+                    elbv2.add_listener_certificates(
+                        ListenerArn=listener_arn,
+                        Certificates=[{'CertificateArn': certificate_arn}]
+                    )
+                    print(f"\tACTION: Added cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
+                
+                # Check if the expiring cert is the default cert on the listener
+                listener = elbv2.describe_listeners(ListenerArns=[listener_arn])['Listeners'][0] 
+                default_cert_arn = listener['Certificates'][0]['CertificateArn']
+                cert_detail = acm.describe_certificate(CertificateArn=default_cert_arn)['Certificate']
+                default_domain = cert_detail.get('DomainName')
 
-            # Replace the default cert with the renewed cert
-            if domain == default_domain:         
-                elbv2.modify_listener(
-                    ListenerArn=listener_arn,
-                    Certificates=[{'CertificateArn': certificate_arn}]
-                )
-                print(f"\tACTION: Replaced default cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
+                # Replace the default cert with the renewed cert
+                if domain == default_domain:
+                    if DRY_RUN:
+                        print(f"\t[DRY RUN] Would replace default cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
+                    else:
+                        elbv2.modify_listener(
+                            ListenerArn=listener_arn,
+                            Certificates=[{'CertificateArn': certificate_arn}]
+                        )
+                        print(f"\tACTION: Replaced default cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
+            except (ClientError, BotoCoreError, IndexError, KeyError) as e:
+                log_error(f"Failed updating listener {listener_arn} for {domain}", e)
+                continue
 
 # Remove certs in expired state
 def delete_certs_from_listener(expired_certs_listener_map):
@@ -135,28 +198,48 @@ def delete_certs_from_listener(expired_certs_listener_map):
 
     # Remove all expired certs per listener
     for listener_arn, cert_arns in expired_certs_listener_map.items():
-        elbv2.remove_listener_certificates(
-            ListenerArn=listener_arn,
-            Certificates=[{'CertificateArn': arn} for arn in cert_arns]
-        )
-        print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
+        print(f"\nRemoving Expired Certs...")
+        try:
+            if DRY_RUN:
+                print(f"[DRY RUN] Would remove {len(cert_arns)} cert(s) from listener: {listener_arn}")
+                for arn in cert_arns:
+                    print(f"\t[DRY RUN] - {arn}")
+            else:
+                elbv2.remove_listener_certificates(
+                    ListenerArn=listener_arn,
+                    Certificates=[{'CertificateArn': arn} for arn in cert_arns]
+                )
+                print(f"Removed {len(cert_arns)} cert(s) from listener: {listener_arn}")
+        except (ClientError, BotoCoreError) as e:
+            log_error(f"Failed removing expired certs from listener {listener_arn}", e)
+            continue
 
 
 ############ MAIN STARTS HERE ############
 
-# GODADDY API KEY from AWS SECRETS MANAGER
-GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
+print(f"\nDRY_RUN = {DRY_RUN}")
 
-# Map of SSL cert
-# SSL_MAP = {domain: [certification_id, private_key]}
-SSL_MAP = {
-    "*.tinbo.ph": ["hmiqljw2ts2iihmabzks8rpglfj9zvo5", get_secret("privkey/tinbo.ph")],
-    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", get_secret("privkey/pldtglobal.com")],
-    "*.vortex.ph": ["qhm6joxezs8tbonmozwuxxgxyita5s2f", get_secret("privkey/vortex.ph")]
-}
+# Secrets are required. If they can't be loaded, stop before touching anything
+try:
+    # GODADDY API KEY from AWS SECRETS MANAGER
+    GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
+
+    # Map of SSL cert
+    # SSL_MAP = {domain: [certification_id, private_key]}
+    SSL_MAP = {
+        "*.tinbo.ph": ["hmiqljw2ts2iihmabzks8rpglfj9zvo5", get_secret("privkey/tinbo.ph")],
+        "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", get_secret("privkey/pldtglobal.com")]
+    }
+except (ClientError, BotoCoreError, ValueError, KeyError) as e:
+    print(f"FATAL: could not load secrets: {type(e).__name__}: {e}")
+    sys.exit(1)
 
 # Extract all the LB in the configured region
-load_balancer_arns = get_all_lb_arns()
+try:
+    load_balancer_arns = get_all_lb_arns()
+except (ClientError, BotoCoreError) as e:
+    print(f"FATAL: could not list load balancers: {type(e).__name__}: {e}")
+    sys.exit(1)
 
 print("\nLoad Balancers detected:")
 for count, load_balancer_arn in enumerate(load_balancer_arns):
@@ -164,6 +247,12 @@ for count, load_balancer_arn in enumerate(load_balancer_arns):
 
 DOMAIN_LISTENER_ARN_MAP, EXPIRED_CERT_LISTENER_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
 
-print(EXPIRED_CERT_LISTENER_MAP)
-
 modify_listener_cert_by_domain(DOMAIN_LISTENER_ARN_MAP, SSL_MAP)
+delete_certs_from_listener(EXPIRED_CERT_LISTENER_MAP)
+
+# Summary of anything that failed along the way
+if ERRORS:
+    print(f"\nCompleted with {len(ERRORS)} error(s):")
+    for error in ERRORS:
+        print(f"\t- {error}")
+    sys.exit(1)
