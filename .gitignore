@@ -1,5 +1,9 @@
 /autoSSL.txt
+/register_instances_tg.py
 ignore.pem
+/.venv
+logs*
+*.pyc
 
 # Local .terraform path
 .terraform/
