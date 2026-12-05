@@ -1,19 +1,14 @@
 locals {
-  cert_a = "arn:aws:acm:${var.region}:${var.account_id}:certificate/12d83bc7-e371-4210-b37e-1748b9de867c"
-  #cert_b = aws_acm_certificate.pldtglobal_cert.arn
-  cert_b = "arn:aws:acm:${var.region}:${var.account_id}:certificate/1eca3f7f-97cf-41a6-bd79-1990e6516bc0"
-  cert_c = "arn:aws:acm:${var.region}:${var.account_id}:certificate/08d1047e-a2fe-43c8-8df9-7c599e06f736"
+  cert_a = "arn:aws:acm:${var.region}:${var.account_id}:certificate/08d1047e-a2fe-43c8-8df9-7c599e06f736"
+
+  # TEST CERT
+  cert_b = "arn:aws:acm:${var.region}:${var.account_id}:certificate/7b6d6a42-0ebd-4791-aceb-6a443fd1e63d"
+  cert_c = "arn:aws:acm:${var.region}:${var.account_id}:certificate/12d83bc7-e371-4210-b37e-1748b9de867c"
 }
 
-
-# PLDTGLOBAL expiring cert import
-data "aws_secretsmanager_secret" "pldtglobal_private_key_md" {
-  name = "privkey/pldtglobal.com"
-}
-
-data "aws_secretsmanager_secret_version" "pldtglobal_private_key_id" {
-  secret_id = data.aws_secretsmanager_secret.pldtglobal_private_key_md.id
-}
+# Test Cert applied to the ff:
+# LB1 -> 445 (Set Default) | 446
+# LB2 -> 443 
 
 #resource "aws_acm_certificate" "pldtglobal_cert" {
 #  private_key       = data.aws_secretsmanager_secret_version.pldtglobal_private_key_id.secret_string
@@ -51,19 +46,19 @@ data "aws_secretsmanager_secret_version" "pldtglobal_private_key_id" {
 #  certificate_chain = file("${path.module}/certs/vortex-chain.pem")
 #}
 
-resource "aws_instance" "testserver" {
-  ami           = var.ami_id 
-  instance_type = "t3.micro"
-  subnet_id     = var.subnet_ids[0]   
+# resource "aws_instance" "testserver" {
+#   ami           = var.ami_id 
+#   instance_type = "t3.micro"
+#   subnet_id     = var.subnet_ids[0]   
 
-  vpc_security_group_ids = [var.ec2_sg]
+#   vpc_security_group_ids = [var.ec2_sg]
 
-  user_data = <<-EOF
-    #!/bin/bash
-    sed -i 's|PasswordAuthentication no|PasswordAuthentication yes|g' /etc/ssh/sshd_config
-    systemctl restart sshd
-  EOF
-}
+#   user_data = <<-EOF
+#     #!/bin/bash
+#     sed -i 's|PasswordAuthentication no|PasswordAuthentication yes|g' /etc/ssh/sshd_config
+#     systemctl restart sshd
+#   EOF
+# }
 
 
 resource "aws_security_group" "lb_sg" {
@@ -110,8 +105,13 @@ resource "aws_lb_listener" "lb1_444" {
   certificate_arn   = local.cert_a
 
   default_action {
-    type             = "forward"
-    target_group_arn = var.target01_group_arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "OK"
+      status_code  = "200"
+    }
   }
 }
 
@@ -123,8 +123,13 @@ resource "aws_lb_listener" "lb1_445" {
   certificate_arn   = local.cert_b
 
   default_action {
-    type             = "forward"
-    target_group_arn = var.target01_group_arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "OK"
+      status_code  = "200"
+    }
   }
 }
 
@@ -136,8 +141,13 @@ resource "aws_lb_listener" "lb1_446" {
   certificate_arn   = local.cert_a
 
   default_action {
-    type             = "forward"
-    target_group_arn = var.target01_group_arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "OK"
+      status_code  = "200"
+    }
   }
 }
 
@@ -169,8 +179,13 @@ resource "aws_lb_listener" "lb2_443" {
   certificate_arn   = local.cert_c
 
   default_action {
-    type             = "forward"
-    target_group_arn = var.target02_group_arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "OK"
+      status_code  = "200"
+    }
   }
 }
 
