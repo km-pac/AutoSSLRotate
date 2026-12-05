@@ -23,36 +23,6 @@ from datetime import datetime, timezone
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-# Domain to renew. Same as {"DOMAIN_NAME": "..."} in the Lambda event
-DOMAIN_NAME = "pldtglobal.com"
-
-# Region of the ALBs, ACM certs and secrets
-TARGET_REGION = "us-west-2"
-
-# SAFE MODE: True only prints the write calls. False makes real changes in AWS
-DRY_RUN = True
-
-# All domains this script knows how to renew:
-#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert]}
-#   domain           = domain common name, as shown on the ACM cert
-#   certification_id = the cert ID in GoDaddy, used to download the PEM files. None = don't call GoDaddy
-#   private_key      = Secrets Manager secret name that holds the private key, or PEM text
-#   cert             = only when certification_id is None: secret name holding cert.pem, or PEM text
-# Examples for a cert you already have (no GoDaddy call):
-#   "test.example.com": [None, "privkey/test.example.com", "cert/test.example.com"]   (from Secrets Manager)
-#   "test.example.com": [None, open("key.pem").read(), open("cert.pem").read()]       (local PEM files)
-# Only the entry matching DOMAIN_NAME is used. The other entries (and their private keys) are never loaded.
-DOMAIN_CONFIG = {
-    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", "privkey/pldtglobal.com"],
-
-}
-
-THRESHOLD_DAYS = 30
-
-# Errors collected during the run. A failure on one item is logged here and the run continues.
-ERRORS = []
-
-
 # Extract the info about the current AWS Account
 def get_account_info():
     account_id = boto3.client('sts').get_caller_identity()['Account']
@@ -288,7 +258,34 @@ def find_config_key(domain_name):
 
 
 ############ MAIN STARTS HERE ############
-# Same steps as lambda_handler in lambda_function.py
+
+# Domain to renew. Same as {"DOMAIN_NAME": "..."} in the Lambda event
+DOMAIN_NAME = "pldtglobal.com"
+
+# Region of the ALBs, ACM certs and secrets
+TARGET_REGION = "us-west-2"
+
+# SAFE MODE: True only prints the write calls. False makes real changes in AWS
+DRY_RUN = True
+
+# All domains this script knows how to renew:
+#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert]}
+#   domain           = domain common name, as shown on the ACM cert
+#   certification_id = the cert ID in GoDaddy, used to download the PEM files. None = don't call GoDaddy
+#   private_key      = Secrets Manager secret name that holds the private key, or PEM text
+#   cert             = only when certification_id is None: secret name holding cert.pem, or PEM text
+# Examples for a cert you already have (no GoDaddy call):
+#   "test.example.com": [None, "privkey/test.example.com", "cert/test.example.com"]   (from Secrets Manager)
+#   "test.example.com": [None, open("key.pem").read(), open("cert.pem").read()]       (local PEM files)
+# Only the entry matching DOMAIN_NAME is used. The other entries (and their private keys) are never loaded.
+DOMAIN_CONFIG = {
+    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", "privkey/pldtglobal.com"],
+}
+
+THRESHOLD_DAYS = 30
+
+# Errors collected during the run. A failure on one item is logged here and the run continues.
+ERRORS = []
 
 domain_name = DOMAIN_NAME.strip().lower()
 print(f"DRY_RUN = {DRY_RUN} | DOMAIN_NAME = {domain_name}")
