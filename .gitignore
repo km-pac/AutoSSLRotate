@@ -15,3 +15,13 @@ profile_init_cli
 .terraform.tfstate.lock.info
 .terraform.lock.hcl
 sandboxproject/.terraform.lock.hcl
+
+# Private keys, credential and secret files
+*.key
+*.p12
+*.pfx
+*.jks
+.env
+.env.*
+credentials
+.streamlit/secrets.toml
