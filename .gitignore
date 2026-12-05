@@ -1,6 +1,6 @@
 /autoSSL.txt
 /register_instances_tg.py
-ignore.pem
+*.pem
 /.venv
 logs*
 *.pyc
@@ -13,5 +13,5 @@ profile_init_cli
 *.tfstate
 *.tfstate.backup
 .terraform.tfstate.lock.info
-
-
+.terraform.lock.hcl
+sandboxproject/.terraform.lock.hcl

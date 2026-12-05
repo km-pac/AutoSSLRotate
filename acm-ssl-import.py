@@ -1,55 +1,72 @@
 """
-Author: KYLE MELVIN PACIS 
+Author: KYLE MELVIN PACIS
 Description:
     Automated SSL Certificate Rotation for AWS ALB via GoDaddy API
 
-    Automates SSL renewal on AWS ALBs by detecting expiring certificates, fetching renewed certs from GoDaddy, importing them into ACM, and attaching them to the affected listeners.
+    Ad-hoc version of lambda_function.py, with the same logic. Renews only DOMAIN_NAME,
+    and only if it is listed in DOMAIN_CONFIG: fetches the renewed cert from GoDaddy (or uses
+    the provided cert.pem), imports it into ACM, attaches it to the affected ALB listeners and
+    removes that domain's expired certs from those listeners. Other domains are not touched.
+
+    Settings (edit below, then run):
+        DOMAIN_NAME    Domain to renew (what the EventBridge event passes to the Lambda)
+        TARGET_REGION  Region of the ALBs, ACM certs and secrets
+        DRY_RUN        True only prints write calls. False makes real changes
 """
 
-import sys
-import boto3
-import requests
 import json
+import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
-from botocore.exceptions import ClientError, BotoCoreError
 
-AWS_REGION = "ap-southeast-1"
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
-# SAFE MODE: when True, nothing is written to AWS. Write calls are only printed.
+# Domain to renew. Same as {"DOMAIN_NAME": "..."} in the Lambda event
+DOMAIN_NAME = "pldtglobal.com"
+
+# Region of the ALBs, ACM certs and secrets
+TARGET_REGION = "us-west-2"
+
+# SAFE MODE: True only prints the write calls. False makes real changes in AWS
 DRY_RUN = True
+
+# All domains this script knows how to renew:
+#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert]}
+#   domain           = domain common name, as shown on the ACM cert
+#   certification_id = the cert ID in GoDaddy, used to download the PEM files. None = don't call GoDaddy
+#   private_key      = Secrets Manager secret name that holds the private key, or PEM text
+#   cert             = only when certification_id is None: secret name holding cert.pem, or PEM text
+# Examples for a cert you already have (no GoDaddy call):
+#   "test.example.com": [None, "privkey/test.example.com", "cert/test.example.com"]   (from Secrets Manager)
+#   "test.example.com": [None, open("key.pem").read(), open("cert.pem").read()]       (local PEM files)
+# Only the entry matching DOMAIN_NAME is used. The other entries (and their private keys) are never loaded.
+DOMAIN_CONFIG = {
+    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", "privkey/pldtglobal.com"],
+
+}
+
+THRESHOLD_DAYS = 30
 
 # Errors collected during the run. A failure on one item is logged here and the run continues.
 ERRORS = []
 
+
 # Extract the info about the current AWS Account
 def get_account_info():
-    # Account number: works with any valid credentials, no extra permissions
     account_id = boto3.client('sts').get_caller_identity()['Account']
     account_name = None
-    
-    # IAM account alias (needs iam:ListAccountAliases). This is the sign-in alias, not the account name
+
+    # IAM account alias (needs iam:ListAccountAliases)
     try:
         aliases = boto3.client('iam').list_account_aliases()['AccountAliases']
         account_name = aliases[0] if aliases else None
     except ClientError:
         pass
 
-    # Account name from the Account Management API (needs account:GetAccountInformation)
-    if not account_name:
-        try:
-            account_name = boto3.client('account').get_account_information()['AccountName']
-        except (ClientError, KeyError, AttributeError):
-            pass
-
-    # Name from AWS Organizations (needs organizations:DescribeAccount usually only works from the management or a delegated admin account)
-    if not account_name:
-        try:
-            account_name = boto3.client('organizations').describe_account(
-                AccountId=account_id)['Account']['Name']
-        except ClientError:
-            pass    
-
     return account_id, account_name or "unknown"
+
 
 # Logs an error without stopping the run
 def log_error(context, error):
@@ -57,62 +74,64 @@ def log_error(context, error):
     ERRORS.append(message)
     print(f"\tERROR: {message}")
 
+
 # Retrieves secret value from AWS Secrets Manager
 def get_secret(secret_name):
-    client = boto3.client('secretsmanager', region_name=AWS_REGION)
+    client = boto3.client('secretsmanager', region_name=TARGET_REGION)
     return client.get_secret_value(SecretId=secret_name)['SecretString']
 
-# Downloads the certificate PEM and chain from GoDaddy API using the certificate ID
+
+# Downloads the certificate PEM and chain from GoDaddy API using the certificate ID.
+# Uses urllib so the Lambda needs no extra packages (requests is not bundled).
 def get_godaddy_cert(cert_id, api_key):
     url = f"https://api.godaddy.com/v1/certificates/{cert_id}/download"
-    headers = {"Authorization": api_key}
+    request = urllib.request.Request(url, headers={"Authorization": api_key})
     try:
-        response = requests.get(url, headers=headers, timeout=30)
-        response.raise_for_status()
-        data = response.json()
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
         certificate = data['pems']['certificate']
         chain = data['pems']['intermediate'] + "\n" + data['pems']['root']
-    except requests.exceptions.RequestException as e:
-        # Only the status/error type is reported. Headers (API key) are never printed
+    except (urllib.error.URLError, OSError) as e:
+        # Only the error type is reported. Headers (API key) are never printed
         raise RuntimeError(f"GoDaddy request failed for cert {cert_id}: {type(e).__name__}") from e
     except (ValueError, KeyError, TypeError) as e:
         raise RuntimeError(f"Unexpected GoDaddy response for cert {cert_id}: {type(e).__name__}") from e
     return certificate, chain
 
-# Imports a certificate into ACM. If cert_arn is provided, reimports to the same ARN. Renewal process
+
+# Imports a certificate into ACM. If cert_arn is provided, reimports to the same ARN.
 # Otherwise, creates a new ACM certificate entry and returns the new ARN
 def import_to_acm(certificate, private_key, chain, cert_arn=None):
-    acm = boto3.client('acm', region_name=AWS_REGION)
+    acm = boto3.client('acm', region_name=TARGET_REGION)
     params = {
         "Certificate": certificate.encode('utf-8'),
         "PrivateKey": private_key.encode('utf-8'),
-        "CertificateChain": chain.encode('utf-8')
     }
+    if chain:
+        params["CertificateChain"] = chain.encode('utf-8')
     if cert_arn:
-        params["CertificateArn"] = cert_arn  
+        params["CertificateArn"] = cert_arn
     return acm.import_certificate(**params)['CertificateArn']
 
-# Returns a list of all Application Load Balancer ARNs in the configured region
+
+# Returns a list of all Load Balancer ARNs in the configured region
 def get_all_lb_arns():
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    load_balancers = elbv2.describe_load_balancers()['LoadBalancers']
-    load_balancers_arns = []
-    
-    for load_balancer in load_balancers:
-        load_balancers_arns.append(load_balancer['LoadBalancerArn'])
+    elbv2 = boto3.client('elbv2', region_name=TARGET_REGION)
+    arns = []
+    for page in elbv2.get_paginator('describe_load_balancers').paginate():
+        arns.extend(lb['LoadBalancerArn'] for lb in page['LoadBalancers'])
+    return arns
 
-    return load_balancers_arns 
 
-# Scans all port (except port 80) listeners across all LBs and returns a map of domain -> [listener_arns]
-# domain_listener_arn_map = {domain: [listener_arns]}
-# Only includes listeners where the attached cert matches the domain and is expiring within 30 days
+# Scans all non-port-80 listeners across all LBs and returns:
+#   domain_listener_arn_map   = {domain: [listener_arns]} for certs expiring within the threshold
+#   expired_certs_listener_map = {listener_arn: [expired_cert_arns]} for this domain only
 def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    acm = boto3.client('acm', region_name=AWS_REGION)
+    elbv2 = boto3.client('elbv2', region_name=TARGET_REGION)
+    acm = boto3.client('acm', region_name=TARGET_REGION)
 
     domain_listener_arn_map = {}
     expired_certs_listener_map = {}
-    threshold_days = 30
 
     for domain in ssl_map:
         for lb_arn in load_balancer_arns:
@@ -147,45 +166,54 @@ def get_listener_arns_by_domain(load_balancer_arns, ssl_map):
                         log_error(f"describe_certificate failed for {cert['CertificateArn']}", e)
                         continue
 
-                    # Checks whether the cert is in EXPIRED status
+                    # Only touch certs for the domain being renewed
+                    if cert_detail.get('DomainName') != domain:
+                        continue
+
+                    # EXPIRED certs of this domain are removed after the renewal
                     if cert_detail.get('Status') == 'EXPIRED':
                         expired_list = expired_certs_listener_map.setdefault(listener_arn, [])
                         if cert['CertificateArn'] not in expired_list:
                             expired_list.append(cert['CertificateArn'])
 
-                    # Checks whether the cert is for the domain and is expiring within the threshold
-                    if cert_detail.get('DomainName') == domain and days_remaining <= threshold_days:
-                        domain_listener_arn_map.setdefault(domain, []).append(listener_arn)
-                        break                    
+                    # Expiring within the threshold (expired certs have negative days, so they match too)
+                    if days_remaining <= THRESHOLD_DAYS:
+                        domain_listener_arn_map.setdefault(domain, [])
+                        if listener_arn not in domain_listener_arn_map[domain]:
+                            domain_listener_arn_map[domain].append(listener_arn)
 
     return domain_listener_arn_map, expired_certs_listener_map
+
 
 # For each expiring domain, fetches a renewed cert from GoDaddy, imports it to ACM,
 # then attaches it to all affected listeners. If the expiring cert is the default cert
 # on the listener, it also replaces the default cert with the renewed one
-def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
-    acm = boto3.client('acm', region_name=AWS_REGION)
-    
+def modify_listener_cert_by_domain(listener_arns_map, ssl_map, api_key):
+    elbv2 = boto3.client('elbv2', region_name=TARGET_REGION)
+    acm = boto3.client('acm', region_name=TARGET_REGION)
+
     for domain, listener_arns in listener_arns_map.items():
         print(f"\nProcessing {domain}...")
-        
+
         # If the download or import fails, skip this domain and keep processing the others
         try:
-            cert_id = ssl_map[domain][0]
-            private_key = ssl_map[domain][1]
+            cert_id, private_key, cert_pem = ssl_map[domain]
+            source = f"GoDaddy cert {cert_id}" if cert_id else "the provided cert.pem"
 
             if DRY_RUN:
-                print(f"\t[DRY RUN] Would download GoDaddy cert {cert_id} and import it to ACM")
+                print(f"\t[DRY RUN] Would get the cert from {source} and import it to ACM")
                 certificate_arn = "<new-acm-cert-arn>"
             else:
-                pem_cert, chain_cert = get_godaddy_cert(cert_id, GODADDY_API_KEY)
-                print(f"\t[ACTION] Would download GoDaddy cert {cert_id} and import it to ACM")
+                if cert_id:
+                    pem_cert, chain_cert = get_godaddy_cert(cert_id, api_key)
+                else:
+                    pem_cert, chain_cert = cert_pem, None  # cert.pem as is, no chain
+                print(f"\t[ACTION] Got the cert from {source}, importing it to ACM")
                 certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
         except (ClientError, BotoCoreError, RuntimeError, KeyError, IndexError) as e:
             log_error(f"Skipping {domain}: could not obtain/import renewed cert", e)
             continue
-        
+
         for listener_arn in listener_arns:
             # If any step fails for a listener, skip the rest of that listener and move on
             try:
@@ -202,9 +230,9 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
                         Certificates=[{'CertificateArn': certificate_arn}]
                     )
                     print(f"\t[ACTION] Added cert for {domain} => LoadBalancer Name: {lb} | LoadBalancerID: {lb_id} | ListenerId: {listener_id}")
-                
+
                 # Check if the expiring cert is the default cert on the listener
-                listener = elbv2.describe_listeners(ListenerArns=[listener_arn])['Listeners'][0] 
+                listener = elbv2.describe_listeners(ListenerArns=[listener_arn])['Listeners'][0]
                 default_cert_arn = listener['Certificates'][0]['CertificateArn']
                 cert_detail = acm.describe_certificate(CertificateArn=default_cert_arn)['Certificate']
                 default_domain = cert_detail.get('DomainName')
@@ -223,13 +251,13 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map):
                 log_error(f"Failed updating listener {listener_arn} for {domain}", e)
                 continue
 
+
 # Remove certs in expired state
 def delete_certs_from_listener(expired_certs_listener_map):
-    elbv2 = boto3.client('elbv2', region_name=AWS_REGION)
+    elbv2 = boto3.client('elbv2', region_name=TARGET_REGION)
 
-    # Remove all expired certs per listener
     for listener_arn, cert_arns in expired_certs_listener_map.items():
-        print(f"\nRemoving Expired Certs...")
+        print("\nRemoving Expired Certs...")
         try:
             if DRY_RUN:
                 print(f"[DRY RUN] Would remove {len(cert_arns)} cert(s) from listener: {listener_arn}")
@@ -248,42 +276,64 @@ def delete_certs_from_listener(expired_certs_listener_map):
             continue
 
 
-############ MAIN STARTS HERE ############
+# Returns the DOMAIN_CONFIG key that matches the event's domain, or None.
+# "pldtglobal.com" and "*.pldtglobal.com" both match the "*.pldtglobal.com" entry.
+def find_config_key(domain_name):
+    if not domain_name:
+        return None
+    for key in DOMAIN_CONFIG:
+        if domain_name in (key.lower(), key.lower().removeprefix("*.")):
+            return key
+    return None
 
-print(f"\nDRY_RUN = {DRY_RUN}")
-ACCOUNT_ID, ACCOUNT_NAME = get_account_info()
-print(f"[ACCOUNT] {ACCOUNT_NAME} ({ACCOUNT_ID})")
+
+############ MAIN STARTS HERE ############
+# Same steps as lambda_handler in lambda_function.py
+
+domain_name = DOMAIN_NAME.strip().lower()
+print(f"DRY_RUN = {DRY_RUN} | DOMAIN_NAME = {domain_name}")
+
+# Renew only DOMAIN_NAME. Unknown domains are ignored
+config_key = find_config_key(domain_name)
+if config_key is None:
+    print(f"[IGNORED] {domain_name} is not in DOMAIN_CONFIG. Nothing to do.")
+    sys.exit(0)
+
+account_id, account_name = get_account_info()
+print(f"[ACCOUNT] {account_name} ({account_id}) {TARGET_REGION}")
 
 # Secrets are required. If they can't be loaded, stop before touching anything
 try:
-    # GODADDY API KEY from AWS SECRETS MANAGER
-    GODADDY_API_KEY = json.loads(get_secret("godaddy/api-key"))['api_key']
+    godaddy_api_key = json.loads(get_secret("godaddy/api-key"))['api_key']
 
-    # Map of SSL cert
-    # SSL_MAP = {domain: [certification_id, private_key]}
-    SSL_MAP = {
-        "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", get_secret("privkey/pldtglobal.com")]
-    }
+    # SSL_MAP = {domain: [certification_id, private_key, cert_pem]}, built for ONLY DOMAIN_NAME
+    entry = DOMAIN_CONFIG[config_key]
+    cert_id, key_secret_name = entry[0], entry[1]
+    cert_secret_name = entry[2] if len(entry) > 2 else None
+    if bool(cert_id) == bool(cert_secret_name):
+        raise ValueError(f"{config_key}: use either a certification_id or a cert secret name (third item)")
+
+    # An item that starts with "-----BEGIN" is pasted PEM text. Anything else is a Secrets Manager secret name
+    private_key = key_secret_name if key_secret_name.lstrip().startswith("-----BEGIN") else get_secret(key_secret_name)
+    cert_pem = None
+    if cert_secret_name:
+        cert_pem = cert_secret_name if cert_secret_name.lstrip().startswith("-----BEGIN") else get_secret(cert_secret_name)
+    ssl_map = {config_key: [cert_id, private_key, cert_pem]}
 except (ClientError, BotoCoreError, ValueError, KeyError) as e:
     print(f"FATAL: could not load secrets: {type(e).__name__}: {e}")
     sys.exit(1)
 
-# Extract all the LB in the configured region
+# Extract all the LBs in the configured region
 try:
     load_balancer_arns = get_all_lb_arns()
 except (ClientError, BotoCoreError) as e:
     print(f"FATAL: could not list load balancers: {type(e).__name__}: {e}")
     sys.exit(1)
 
-# DEBUG - Prints all the LB within the account
-# print("\nLoad Balancers detected:")
-# for count, load_balancer_arn in enumerate(load_balancer_arns):
-#     print(f"\t{count}: {load_balancer_arn}")
+domain_listener_arn_map, expired_cert_listener_map = get_listener_arns_by_domain(load_balancer_arns, ssl_map)
 
-DOMAIN_LISTENER_ARN_MAP, EXPIRED_CERT_LISTENER_MAP = get_listener_arns_by_domain(load_balancer_arns, SSL_MAP)
-
-modify_listener_cert_by_domain(DOMAIN_LISTENER_ARN_MAP, SSL_MAP)
-delete_certs_from_listener(EXPIRED_CERT_LISTENER_MAP)
+modify_listener_cert_by_domain(domain_listener_arn_map, ssl_map, godaddy_api_key)
+delete_certs_from_listener(expired_cert_listener_map)
 
 # Summary of anything that failed along the way
 if ERRORS:
@@ -291,3 +341,5 @@ if ERRORS:
     for error in ERRORS:
         print(f"\t- {error}")
     sys.exit(1)
+
+print(f"\nDone. Status: {'dry_run' if DRY_RUN else 'done'} | Listeners: {domain_listener_arn_map}")
