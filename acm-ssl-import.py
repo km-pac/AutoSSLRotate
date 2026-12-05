@@ -26,12 +26,20 @@ def get_account_info():
     # Account number: works with any valid credentials, no extra permissions
     account_id = boto3.client('sts').get_caller_identity()['Account']
     account_name = None
+    
+    # IAM account alias (needs iam:ListAccountAliases). This is the sign-in alias, not the account name
+    try:
+        aliases = boto3.client('iam').list_account_aliases()['AccountAliases']
+        account_name = aliases[0] if aliases else None
+    except ClientError:
+        pass
 
     # Account name from the Account Management API (needs account:GetAccountInformation)
-    try:
-        account_name = boto3.client('account').get_account_information()['AccountName']
-    except (ClientError, KeyError, AttributeError):
-        pass
+    if not account_name:
+        try:
+            account_name = boto3.client('account').get_account_information()['AccountName']
+        except (ClientError, KeyError, AttributeError):
+            pass
 
     # Name from AWS Organizations (needs organizations:DescribeAccount usually only works from the management or a delegated admin account)
     if not account_name:
@@ -39,15 +47,7 @@ def get_account_info():
             account_name = boto3.client('organizations').describe_account(
                 AccountId=account_id)['Account']['Name']
         except ClientError:
-            pass
-
-    # IAM account alias (needs iam:ListAccountAliases). This is the sign-in alias, not the account name
-    if not account_name:
-        try:
-            aliases = boto3.client('iam').list_account_aliases()['AccountAliases']
-            account_name = aliases[0] if aliases else None
-        except ClientError:
-            pass
+            pass    
 
     return account_id, account_name or "unknown"
 
