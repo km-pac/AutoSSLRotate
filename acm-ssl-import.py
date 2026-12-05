@@ -167,7 +167,7 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map, api_key):
 
         # If the download or import fails, skip this domain and keep processing the others
         try:
-            cert_id, private_key, cert_pem = ssl_map[domain]
+            cert_id, private_key, cert_pem, chain_pem = ssl_map[domain]
             source = f"GoDaddy cert {cert_id}" if cert_id else "the provided cert.pem"
 
             if DRY_RUN:
@@ -177,7 +177,7 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map, api_key):
                 if cert_id:
                     pem_cert, chain_cert = get_godaddy_cert(cert_id, api_key)
                 else:
-                    pem_cert, chain_cert = cert_pem, None  # cert.pem as is, no chain
+                    pem_cert, chain_cert = cert_pem, chain_pem  # provided cert.pem, and the chain if given
                 print(f"\t[ACTION] Got the cert from {source}, importing it to ACM")
                 certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
         except (ClientError, BotoCoreError, RuntimeError, KeyError, IndexError) as e:
@@ -263,17 +263,19 @@ def find_config_key(domain_name):
 DOMAIN_NAME = "pldtglobal.com"
 
 # Region of the ALBs, ACM certs and secrets
-TARGET_REGION = "us-west-2"
+TARGET_REGION = "ap-southeast-1"
 
 # SAFE MODE: True only prints the write calls. False makes real changes in AWS
 DRY_RUN = True
 
 # All domains this script knows how to renew:
-#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert]}
+#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert, chain]}
 #   domain           = domain common name, as shown on the ACM cert
 #   certification_id = the cert ID in GoDaddy, used to download the PEM files. None = don't call GoDaddy
 #   private_key      = Secrets Manager secret name that holds the private key, or PEM text
 #   cert             = only when certification_id is None: secret name holding cert.pem, or PEM text
+#   chain            = optional, only with cert: secret name holding the certificate chain
+#                      (e.g. GoDaddy's gd_bundle-g2-g1.crt), or PEM text. Without it, no chain is imported
 # Examples for a cert you already have (no GoDaddy call):
 #   "test.example.com": [None, "privkey/test.example.com", "cert/test.example.com"]   (from Secrets Manager)
 #   "test.example.com": [None, open("key.pem").read(), open("cert.pem").read()]       (local PEM files)
@@ -303,7 +305,7 @@ print(f"[ACCOUNT] {account_name} ({account_id}) {TARGET_REGION}")
 try:
     godaddy_api_key = json.loads(get_secret("godaddy/api-key"))['api_key']
 
-    # SSL_MAP = {domain: [certification_id, private_key, cert_pem]}, built for ONLY DOMAIN_NAME
+    # SSL_MAP = {domain: [certification_id, private_key, cert_pem, chain_pem]}, built for ONLY DOMAIN_NAME
     entry = DOMAIN_CONFIG[config_key]
     cert_id, key_secret_name = entry[0], entry[1]
     cert_secret_name = entry[2] if len(entry) > 2 else None
@@ -315,7 +317,13 @@ try:
     cert_pem = None
     if cert_secret_name:
         cert_pem = cert_secret_name if cert_secret_name.lstrip().startswith("-----BEGIN") else get_secret(cert_secret_name)
-    ssl_map = {config_key: [cert_id, private_key, cert_pem]}
+    chain_item = entry[3] if len(entry) > 3 else None
+    if chain_item and not cert_secret_name:
+        raise ValueError(f"{config_key}: a chain (fourth item) is only used with a provided cert (third item)")
+    chain_pem = None
+    if chain_item:
+        chain_pem = chain_item if chain_item.lstrip().startswith("-----BEGIN") else get_secret(chain_item)
+    ssl_map = {config_key: [cert_id, private_key, cert_pem, chain_pem]}
 except (ClientError, BotoCoreError, ValueError, KeyError) as e:
     print(f"FATAL: could not load secrets: {type(e).__name__}: {e}")
     sys.exit(1)

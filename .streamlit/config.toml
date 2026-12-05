@@ -1,0 +1,17 @@
+# Local only: the GUI is reachable from this machine only
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+enableXsrfProtection = true
+enableCORS = true
+
+# No usage statistics sent to Streamlit
+[browser]
+gatherUsageStats = false
+serverAddress = "127.0.0.1"
+
+# Don't show tracebacks (which can include request data) in the page
+[client]
+showErrorDetails = false
+toolbarMode = "minimal"

@@ -40,19 +40,22 @@ TEST_EXAMPLE_CERT_PEM = """-----BEGIN CERTIFICATE-----
 -----END CERTIFICATE-----"""
 
 # All domains this Lambda knows how to renew:
-#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert]}
+#   DOMAIN_CONFIG = {domain: [certification_id, private_key, cert, chain]}
 #   domain           = domain common name, as shown on the ACM cert
 #   certification_id = the cert ID in GoDaddy, used to download the PEM files. None = don't call GoDaddy
 #   private_key      = Secrets Manager secret name that holds the private key, or pasted PEM text
 #   cert             = only when certification_id is None: secret name holding cert.pem, or pasted PEM text
+#   chain            = optional, only with cert: secret name holding the certificate chain
+#                      (e.g. GoDaddy's gd_bundle-g2-g1.crt), or PEM text. Without it, no chain is imported
 # Examples for a cert you already have (no GoDaddy call):
 #   "test.example.com": [None, "privkey/test.example.com", "cert/test.example.com"]   (from Secrets Manager)
 #   "test.example.com": [None, TEST_EXAMPLE_KEY_PEM, TEST_EXAMPLE_CERT_PEM]          (pasted PEM constants)
 # Only the entry matching the event's domain is used. The other entries (and their private keys) are never loaded.
 DOMAIN_CONFIG = {
-    "*.pldtglobal.com": ["eicodd7p9fzvmbenauhisvsqltoolgcr", "privkey/pldtglobal.com"],
-    "*.tinbo.ph":       ["hmiqljw2ts2iihmabzks8rpglfj9zvo5", "privkey/tinbo.ph"],
-    "*.vortex.ph":      ["qhm6joxezs8tbonmozwuxxgxyita5s2f", "privkey/vortex.ph"],
+    "*.pldtglobal.com": [None, "privkey/pldtglobal.com"],
+    "*.tinbo.ph":       [None, "privkey/tinbo.ph"],
+    "*.vortex.ph":      [None, "privkey/vortex.ph"],
+    ".kyle.com": [None, TEST_EXAMPLE_KEY_PEM, TEST_EXAMPLE_CERT_PEM],
     "test.example.com": [None, TEST_EXAMPLE_KEY_PEM, TEST_EXAMPLE_CERT_PEM],
 }
 
@@ -93,18 +96,34 @@ def get_secret(secret_name):
 
 # Downloads the certificate PEM and chain from GoDaddy API using the certificate ID.
 # Uses urllib so the Lambda needs no extra packages (requests is not bundled).
+# GoDaddy returns the cert currently issued for that ID. If the renewal is not issued yet, or the renewed
+# cert has a different ID, that is still the old, expiring cert. So the cert details are checked first,
+# and a cert that is not ISSUED or expires within THRESHOLD_DAYS is refused instead of imported.
 def get_godaddy_cert(cert_id, api_key):
-    url = f"https://api.godaddy.com/v1/certificates/{cert_id}/download"
-    request = urllib.request.Request(url, headers={"Authorization": api_key})
+    url = f"https://api.godaddy.com/v1/certificates/{cert_id}"
+    headers = {"Authorization": api_key}
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+            details = json.loads(response.read().decode("utf-8"))
+        status = details.get('status')
+        valid_end = datetime.fromisoformat(details['validEnd'].replace("Z", "+00:00"))
+        days_valid = (valid_end - datetime.now(timezone.utc)).days
+        serial = details.get('serialNumberHex') or details.get('serialNumber')
+        print(f"\t[GODADDY] cert {cert_id}: {status}, valid until {valid_end:%Y-%m-%d} ({days_valid} days left), serial {serial}")
+
+        if status != 'ISSUED' or days_valid <= THRESHOLD_DAYS:
+            raise RuntimeError(
+                f"GoDaddy cert {cert_id} is not renewed yet ({status}, {days_valid} days left). "
+                f"Renew it in GoDaddy and wait until it is issued, or set the renewed cert's ID in DOMAIN_CONFIG")
+
+        with urllib.request.urlopen(urllib.request.Request(f"{url}/download", headers=headers), timeout=30) as response:
             data = json.loads(response.read().decode("utf-8"))
         certificate = data['pems']['certificate']
         chain = data['pems']['intermediate'] + "\n" + data['pems']['root']
     except (urllib.error.URLError, OSError) as e:
         # Only the error type is reported. Headers (API key) are never printed
         raise RuntimeError(f"GoDaddy request failed for cert {cert_id}: {type(e).__name__}") from e
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise RuntimeError(f"Unexpected GoDaddy response for cert {cert_id}: {type(e).__name__}") from e
     return certificate, chain
 
@@ -207,17 +226,19 @@ def modify_listener_cert_by_domain(listener_arns_map, ssl_map, api_key):
 
         # If the download or import fails, skip this domain and keep processing the others
         try:
-            cert_id, private_key, cert_pem = ssl_map[domain]
+            cert_id, private_key, cert_pem, chain_pem = ssl_map[domain]
             source = f"GoDaddy cert {cert_id}" if cert_id else "the provided cert.pem"
 
+            # Get the cert first. The GoDaddy calls only read, so a dry run also shows whether GoDaddy has the renewed cert
+            if cert_id:
+                pem_cert, chain_cert = get_godaddy_cert(cert_id, api_key)
+            else:
+                pem_cert, chain_cert = cert_pem, chain_pem  # provided cert.pem, and the chain if given
+
             if DRY_RUN:
-                print(f"\t[DRY RUN] Would get the cert from {source} and import it to ACM")
+                print(f"\t[DRY RUN] Would import the cert from {source} into ACM")
                 certificate_arn = "<new-acm-cert-arn>"
             else:
-                if cert_id:
-                    pem_cert, chain_cert = get_godaddy_cert(cert_id, api_key)
-                else:
-                    pem_cert, chain_cert = cert_pem, None  # cert.pem as is, no chain
                 print(f"\t[ACTION] Got the cert from {source}, importing it to ACM")
                 certificate_arn = import_to_acm(pem_cert, private_key, chain_cert)
         except (ClientError, BotoCoreError, RuntimeError, KeyError, IndexError) as e:
@@ -336,7 +357,13 @@ def lambda_handler(event, context):
         cert_pem = None
         if cert_secret_name:
             cert_pem = cert_secret_name if cert_secret_name.lstrip().startswith("-----BEGIN") else get_secret(cert_secret_name)
-        ssl_map = {config_key: [cert_id, private_key, cert_pem]}
+        chain_item = entry[3] if len(entry) > 3 else None
+        if chain_item and not cert_secret_name:
+            raise ValueError(f"{config_key}: a chain (fourth item) is only used with a provided cert (third item)")
+        chain_pem = None
+        if chain_item:
+            chain_pem = chain_item if chain_item.lstrip().startswith("-----BEGIN") else get_secret(chain_item)
+        ssl_map = {config_key: [cert_id, private_key, cert_pem, chain_pem]}
     except (ClientError, BotoCoreError, ValueError, KeyError) as e:
         raise RuntimeError(f"Could not load secrets: {type(e).__name__}: {e}") from e
 
