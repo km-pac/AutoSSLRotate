@@ -1,0 +1,10 @@
+# Set AWS Profile
+aws configure
+
+# Find your MFA device ARN
+aws iam list-mfa-devices --user-name klpacis --query 'MFADevices[].SerialNumber' --output text
+
+# Get temporary credentials (code = 6 digits from your authenticator app)
+aws sts get-session-token \
+  --serial-number arn:aws:iam::<ACCOUNT_ID>:mfa/<MFA NAME> \
+  --token-code <MFA>
