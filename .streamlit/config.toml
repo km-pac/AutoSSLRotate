@@ -15,3 +15,27 @@ serverAddress = "127.0.0.1"
 [client]
 showErrorDetails = false
 toolbarMode = "minimal"
+
+# Look and feel: dark slate with a crimson accent (matches the maroon footer)
+[theme]
+base = "dark"
+primaryColor = "#d03e58"
+backgroundColor = "#0f1219"
+secondaryBackgroundColor = "#1a1f29"
+textColor = "#e6e9ef"
+linkColor = "#f28b9c"
+borderColor = "#272d39"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "0.6rem"
+buttonRadius = "0.6rem"
+baseFontSize = 15
+font = "sans-serif"
+codeFont = "monospace"
+codeBackgroundColor = "#141821"
+dataframeHeaderBackgroundColor = "#1a1f29"
+dataframeBorderColor = "#272d39"
+
+[theme.sidebar]
+backgroundColor = "#12161e"
+secondaryBackgroundColor = "#1a1f29"

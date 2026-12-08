@@ -13,6 +13,7 @@ Runs only on http://127.0.0.1:8501 (see .streamlit/config.toml).
 """
 
 import contextlib
+import html
 import threading
 import types
 from datetime import datetime, timezone
@@ -25,7 +26,131 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError, 
 
 import lambda_function
 
-st.set_page_config(page_title="AutoSSLRotate", page_icon="🔐", layout="wide")
+st.set_page_config(page_title="AutoSSLRotate", page_icon="🔐", layout="wide", initial_sidebar_state="expanded")
+
+# Fixed footer on every screen. Static text only, no user input in this HTML
+FOOTER_TEXT = "Development mode and for PGC Internal Use Only"
+st.markdown(
+    f"""
+    <style>
+      .pgc-footer {{
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 999999;
+        padding: 6px 12px; text-align: center; font-size: 0.85rem; font-weight: 600;
+        background: #7a1f2b; color: #ffffff; border-top: 1px solid #5c1620;
+      }}
+      /* Keep page content clear of the footer */
+      .block-container {{ padding-top: 2rem; padding-bottom: 3.5rem; max-width: 1400px; }}
+
+      /* System font stack (no external font downloads) */
+      html, body, .stApp, button, input, textarea, select {{
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+      }}
+      h1, h2, h3, h4 {{ letter-spacing: -0.01em; font-weight: 650; }}
+
+      /* Hide the colored strip at the top and soften the header bar */
+      [data-testid="stDecoration"] {{ display: none; }}
+      header[data-testid="stHeader"] {{ background: transparent; }}
+
+      /* Page header */
+      .app-header {{
+        display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+        padding: 1rem 1.25rem; margin-bottom: 1.25rem; border-radius: 0.9rem;
+        background: linear-gradient(135deg, #1a1f29 0%, #141821 100%);
+        border: 1px solid #272d39; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }}
+      .app-header .title {{ font-size: 1.35rem; font-weight: 700; color: #f2f4f8; }}
+      .app-header .subtitle {{ font-size: 0.85rem; color: #9aa3b2; margin-top: 0.15rem; }}
+
+      /* Main header box with the AWS region and mode controls (same look as .app-header) */
+      .st-key-rotation_header {{
+        padding: 0.9rem 1rem; margin-bottom: 0.75rem; border-radius: 0.9rem; gap: 0.6rem;
+        background: linear-gradient(135deg, #1a1f29 0%, #141821 100%);
+        border: 1px solid #272d39; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }}
+      .st-key-rotation_header .title {{ font-size: 1.1rem; font-weight: 700; color: #f2f4f8; }}
+      .st-key-rotation_header .subtitle {{ font-size: 0.85rem; color: #9aa3b2; margin-top: 0.15rem; }}
+      .st-key-rotation_header [data-testid="stWidgetLabel"] p, .st-key-rotation_header .mode-label {{
+        font-size: 0.75rem; font-weight: 600; color: #9aa3b2; text-transform: uppercase; letter-spacing: 0.04em;
+      }}
+      .st-key-rotation_header .mode-label {{ margin-bottom: 0.25rem; }}
+      .st-key-rotation_header [data-testid="stMarkdownContainer"] p {{ margin-bottom: 0; }}
+
+      /* Mode button: a pill badge you click to switch between DRY RUN and LIVE. Colors are set per mode */
+      .st-key-mode_button button {{
+        border-radius: 999px !important; border: 1px solid transparent; font-weight: 700;
+        min-height: 2.5rem; transition: background 0.15s ease, border-color 0.15s ease;
+      }}
+      .st-key-mode_button button p {{ color: inherit; }}
+      .badges {{ display: flex; gap: 0.5rem; flex-wrap: wrap; }}
+      .badge {{
+        display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.3rem 0.7rem; border-radius: 999px;
+        font-size: 0.8rem; font-weight: 600; border: 1px solid transparent; white-space: nowrap;
+      }}
+      .badge.neutral {{ background: #232935; color: #cfd4dd; border-color: #2f3644; }}
+      .badge.safe {{ background: rgba(34, 197, 94, 0.14); color: #7ee2a8; border-color: rgba(34, 197, 94, 0.35); }}
+      .badge.live {{ background: rgba(244, 63, 94, 0.14); color: #fda4b4; border-color: rgba(244, 63, 94, 0.40); }}
+
+      /* Metric cards */
+      [data-testid="stMetric"] {{
+        background: #161a22; border: 1px solid #272d39; border-radius: 0.9rem;
+        padding: 0.9rem 1rem; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }}
+      [data-testid="stMetricLabel"] {{ color: #9aa3b2; }}
+
+      /* Pill tabs */
+      .stTabs [data-baseweb="tab-list"] {{
+        gap: 0.25rem; padding: 0.25rem; background: #141821; border: 1px solid #222834;
+        border-radius: 0.8rem; width: fit-content;
+      }}
+      /* Streamlit sets its own tab padding, so the pill size uses !important to take effect */
+      .stTabs [data-baseweb="tab"] {{
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        height: 2.4rem !important; min-height: 2.4rem !important;
+        padding: 0 1.1rem !important; margin: 0 !important;
+        border-radius: 0.6rem !important; background: transparent;
+        border: 1px solid transparent; transition: background 0.15s ease, color 0.15s ease;
+      }}
+      .stTabs [data-baseweb="tab"] p {{ margin: 0 !important; line-height: 1 !important; }}
+      /* Unselected: muted text. Streamlit colors tab text itself, so the text element is styled too */
+      .stTabs [data-baseweb="tab"], .stTabs [data-baseweb="tab"] p {{ color: #9aa3b2; }}
+      .stTabs [data-baseweb="tab"]:hover {{ background: #1b2029; }}
+      .stTabs [data-baseweb="tab"]:hover, .stTabs [data-baseweb="tab"]:hover p {{ color: #e6e9ef; }}
+      /* Selected: raised surface with white text, like the white pill in light mode */
+      .stTabs [aria-selected="true"] {{
+        background: #252b36; border-color: rgba(255, 255, 255, 0.06);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      }}
+      .stTabs [aria-selected="true"], .stTabs [aria-selected="true"] p {{ color: #f5f7fa; font-weight: 600; }}
+      .stTabs [aria-selected="true"]:hover {{ background: #252b36; }}
+      .stTabs [data-baseweb="tab"]:focus-visible {{ outline: 2px solid #d03e58; outline-offset: 1px; }}
+      .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display: none; }}
+
+      /* Tables, expanders, code blocks */
+      [data-testid="stDataFrame"] {{ border-radius: 0.8rem; overflow: hidden; }}
+      [data-testid="stExpander"] details {{ border-radius: 0.8rem; background: #161a22; }}
+      [data-testid="stCode"] pre {{ border-radius: 0.6rem; }}
+
+      /* Buttons */
+      .stButton button, .stFormSubmitButton button {{ font-weight: 600; transition: transform 0.05s ease; }}
+      .stButton button:active, .stFormSubmitButton button:active {{ transform: translateY(1px); }}
+
+      /* Sidebar is always open: hide the collapse and expand buttons */
+      [data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"] {{ display: none !important; }}
+
+      /* Fixed, slightly wider sidebar (Streamlit's default is about 336px). The drag handle is hidden so it stays put */
+      section[data-testid="stSidebar"] {{
+        width: 380px !important; min-width: 380px !important; max-width: 380px !important;
+      }}
+      [data-testid="stSidebarResizeHandle"] {{ display: none !important; }}
+
+      /* Sidebar */
+      section[data-testid="stSidebar"] h1 {{ font-size: 1.25rem; }}
+      section[data-testid="stSidebar"] hr {{ margin: 0.75rem 0; }}
+    </style>
+    <div class="pgc-footer">⚠️ {FOOTER_TEXT}</div>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # ---------- DNS rebinding protection ----------
@@ -118,9 +243,26 @@ def region_label(code):
     return f"{code} ({name})" if name else code
 
 
+def page_header(title, subtitle, badges=()):
+    # badges: [(text, "neutral" | "safe" | "live")]. All values are escaped before going into the HTML
+    chips = "".join(f'<span class="badge {kind}">{html.escape(text)}</span>' for text, kind in badges)
+    st.markdown(
+        f'<div class="app-header"><div><div class="title">{html.escape(title)}</div>'
+        f'<div class="subtitle">{html.escape(subtitle)}</div></div>'
+        f'<div class="badges">{chips}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
 def login_view():
-    st.title("🔐 AutoSSLRotate")
-    st.caption("Local only. Credentials stay in this app's memory and are never saved.")
+    _, center, _ = st.columns([1, 2, 1])
+    with center:
+        login_form()
+
+
+def login_form():
+    page_header("🔐 AutoSSLRotate", "Sign in to AWS to manage ALB certificates",
+                [("Local only", "neutral"), ("Credentials never saved", "safe")])
 
     tab_profile, tab_keys = st.tabs(["AWS profile (recommended)", "Access keys"])
 
@@ -264,17 +406,43 @@ def dashboard(session, region):
         st.info("No ACM certificates in this region.")
         return
 
-    df = pd.DataFrame(rows).drop(columns=["_listeners"], errors="ignore")
-    df.insert(0, "Health", [health(d, s) for d, s in zip(df["Days left"], df["Status"])])
-
-    expired = (df["Health"] == "🔴 Expired").sum()
-    renew = (df["Health"] == "🔴 Renew now").sum()
-    soon = (df["Health"] == "🟠 Expiring soon").sum()
+    # Metrics always count every cert in the region. The filters below only narrow the table and the listener list
+    all_health = [health(r["Days left"], r["Status"]) for r in rows]
     m = st.columns(4)
-    m[0].metric("Certificates", len(df))
-    m[1].metric("Expired", int(expired))
-    m[2].metric(f"≤ {RED_DAYS} days", int(renew))
-    m[3].metric(f"≤ {AMBER_DAYS} days", int(soon))
+    m[0].metric("Certificates", len(rows))
+    m[1].metric("Expired", all_health.count(EXPIRED_LABEL))
+    m[2].metric(f"≤ {RED_DAYS} days", all_health.count(RENEW_LABEL))
+    m[3].metric(f"≤ {AMBER_DAYS} days", all_health.count(SOON_LABEL))
+
+    # Filter bar
+    f1, f2, f3, f4 = st.columns([3, 2.2, 1.5, 1.4], vertical_alignment="bottom")
+    query = f1.text_input("Search", key="cert_search", placeholder="Domain, ARN, load balancer, port, status...",
+                          help="Matches any part of the text. With several words, all of them must match.")
+    health_filter = f2.multiselect("Health", HEALTH_LABELS, key="cert_health", placeholder="All")
+    config_only = f3.toggle("In DOMAIN_CONFIG", key="cert_config_only", help="Only certs this tool can renew")
+    attached_only = f4.toggle("Attached only", key="cert_attached_only", help="Only certs used by a listener")
+    terms = query.lower().split()
+
+    def keep(row):
+        if health_filter and health(row["Days left"], row["Status"]) not in health_filter:
+            return False
+        if config_only and not row["In DOMAIN_CONFIG"]:
+            return False
+        if attached_only and not row.get("_listeners"):
+            return False
+        text = cert_search_text(row) + " " + " ".join(listener_search_text(l) for l in row.get("_listeners", []))
+        return all(term in text for term in terms)
+
+    shown = [row for row in rows if keep(row)]
+    filtered = bool(terms or health_filter or config_only or attached_only)
+    if not shown:
+        st.info("No certificates match the filters.")
+        return
+    if filtered:
+        st.caption(f"Showing {len(shown)} of {len(rows)} certificates")
+
+    df = pd.DataFrame(shown).drop(columns=["_listeners"], errors="ignore")
+    df.insert(0, "Health", [health(d, s) for d, s in zip(df["Days left"], df["Status"])])
 
     st.dataframe(
         df,
@@ -295,10 +463,28 @@ def dashboard(session, region):
     )
     st.caption(f"Loaded {st.session_state.certs_time.strftime('%Y-%m-%d %H:%M:%S UTC')}")
 
-    listeners_by_domain(rows)
+    listeners_by_domain(shown, terms)
 
 
-def listeners_by_domain(rows):
+# Health labels in display order, taken from health() so they always match it
+EXPIRED_LABEL = health(-1, "EXPIRED")
+RENEW_LABEL = health(RED_DAYS, "ISSUED")
+SOON_LABEL = health(AMBER_DAYS, "ISSUED")
+OK_LABEL = health(AMBER_DAYS + 1, "ISSUED")
+HEALTH_LABELS = [EXPIRED_LABEL, RENEW_LABEL, SOON_LABEL, OK_LABEL]
+
+
+def cert_search_text(row):
+    # Everything about the cert itself that the search box matches against
+    return " ".join(str(v) for v in (row["Domain"], row["ARN"], row["Status"], row["Type"], row["Expires"],
+                                       health(row["Days left"], row["Status"]))).lower()
+
+
+def listener_search_text(listener):
+    return f'{listener["lb"]}:{listener["port"]} {listener["protocol"]} {listener["arn"]}'.lower()
+
+
+def listeners_by_domain(rows, terms=()):
     st.markdown("#### Listeners by domain")
 
     # {domain: [(cert row, listener), ...]}
@@ -306,30 +492,50 @@ def listeners_by_domain(rows):
     for row in rows:
         by_domain.setdefault(row["Domain"], [])
         for listener in row.get("_listeners", []):
+            # With a search, keep the listener only if the search matches this cert plus this listener.
+            # Searching a load balancer name then lists only that load balancer's listeners
+            if terms:
+                text = cert_search_text(row) + " " + listener_search_text(listener)
+                if not all(term in text for term in terms):
+                    continue
             by_domain[row["Domain"]].append((row, listener))
 
     for domain in sorted(by_domain):
-        items = sorted(by_domain[domain],
-                       key=lambda item: (item[1]["lb"], item[1]["port"], -(item[0]["Days left"] or 0)))
-        listener_count = len({listener["arn"] for _, listener in items})
-        label = f"{domain.replace('*', chr(92) + '*')}  ·  {listener_count} listener(s)"
+        # Group by load balancer, then listener: {lb: {listener_arn: {"listener": ..., "certs": [row, ...]}}}
+        tree = {}
+        for row, listener in by_domain[domain]:
+            entry = tree.setdefault(listener["lb"], {}).setdefault(listener["arn"], {"listener": listener, "certs": []})
+            entry["certs"].append((row, listener["default"]))
+
+        lb_count = len(tree)
+        listener_count = sum(len(listeners) for listeners in tree.values())
+        label = (f"{domain.replace('*', chr(92) + '*')}  ·  {lb_count} load balancer(s)  ·  "
+                 f"{listener_count} listener(s)")
 
         with st.expander(label):
-            if not items:
+            if not tree:
                 st.write("Not attached to any listener.")
                 continue
-            lines = []
-            for number, (row, listener) in enumerate(items, start=1):
-                role = "**default cert**" if listener["default"] else "additional cert"
-                lines.append(
-                    f"{number}. `{listener['lb']}:{listener['port']}` {listener['protocol']} · {role} · "
-                    f"{health(row['Days left'], row['Status'])}, {row['Days left']} days left · "
-                    f"cert `…{row['ARN'][-12:]}`"
-                )
+
+            lines, arn_lines = [], []
+            for lb_number, lb in enumerate(sorted(tree), start=1):
+                listeners = sorted(tree[lb].values(), key=lambda e: e["listener"]["port"])
+                lines.append(f"{lb_number}. **{lb}** · {len(listeners)} listener(s)")
+                arn_lines.append(f"{lb_number}. {lb}")
+                for entry in listeners:
+                    listener = entry["listener"]
+                    lines.append(f"    - Port **{listener['port']}** · {listener['protocol']}")
+                    arn_lines.append(f"     :{listener['port']:<6} {listener['arn']}")
+                    # Default cert first, then the newest
+                    for row, is_default in sorted(entry["certs"], key=lambda c: (not c[1], -(c[0]["Days left"] or 0))):
+                        role = "**default cert**" if is_default else "additional cert"
+                        lines.append(
+                            f"        - {role} · {health(row['Days left'], row['Status'])}, "
+                            f"{row['Days left']} days left · cert `…{row['ARN'][-12:]}`"
+                        )
             st.markdown("\n".join(lines))
             st.caption("Listener ARNs")
-            st.code("\n".join(f"{n}. {listener['arn']}" for n, (_, listener) in enumerate(items, start=1)),
-                    language=None)
+            st.code("\n".join(arn_lines), language=None)
 
 
 # ---------- Renewal run ----------
@@ -486,6 +692,50 @@ def run_panel(session, region, dry_run):
 
 # ---------- Page ----------
 
+def toggle_dry_run():
+    st.session_state.dry_run_mode = not st.session_state.dry_run_mode
+
+
+def rotation_header(session, aws):
+    # Header box with the run settings: title on the left, AWS region and the DRY RUN / LIVE mode button on the right
+    regions = sorted(session.get_available_regions("acm"))
+    default = session.region_name if session.region_name in regions else DEFAULT_REGION
+    if "dry_run_mode" not in st.session_state:
+        st.session_state.dry_run_mode = True  # always start in dry run
+    dry_run = st.session_state.dry_run_mode
+
+    # Mode button colors follow the current mode (static CSS, no user input)
+    if dry_run:
+        mode_css = "background: rgba(34, 197, 94, 0.14); color: #7ee2a8; border-color: rgba(34, 197, 94, 0.40);"
+        mode_hover = "background: rgba(34, 197, 94, 0.22); border-color: rgba(34, 197, 94, 0.60);"
+    else:
+        mode_css = "background: rgba(244, 63, 94, 0.16); color: #fda4b4; border-color: rgba(244, 63, 94, 0.50);"
+        mode_hover = "background: rgba(244, 63, 94, 0.26); border-color: rgba(244, 63, 94, 0.70);"
+    st.markdown(
+        f"<style>.st-key-mode_button button {{ {mode_css} }} "
+        f".st-key-mode_button button:hover {{ {mode_hover} }}</style>",
+        unsafe_allow_html=True,
+    )
+
+    # Stacked layout for the left pane: title and account, then AWS region, then the mode button
+    with st.container(key="rotation_header"):
+        st.markdown(
+            '<div class="title">SSL Certificate Rotation</div>'
+            f'<div class="subtitle">{html.escape(aws["alias"] or "no alias")} ({html.escape(aws["account"])})</div>',
+            unsafe_allow_html=True,
+        )
+        region = st.selectbox("AWS region", regions, key="region", format_func=region_label,
+                              index=regions.index(default) if default in regions else 0)
+        st.markdown('<div class="mode-label">Mode</div>', unsafe_allow_html=True)
+        st.button(
+            "🟢 DRY RUN: no changes" if dry_run else "🔴 LIVE: real changes",
+            key="mode_button", on_click=toggle_dry_run, use_container_width=True,
+            help=("Click to switch to LIVE (real changes)" if dry_run
+                  else "Click to switch back to DRY RUN (no changes)"),
+        )
+    return region, dry_run
+
+
 def main():
     aws = st.session_state.get("aws")
     if not aws:
@@ -495,19 +745,10 @@ def main():
     session = aws["session"]
     with st.sidebar:
         st.markdown("# 🔐 AutoSSLRotate")
-        st.write(f"**Account:** {aws['alias'] or 'no alias'} ({aws['account']})")
+        region, dry_run = rotation_header(session, aws)
         st.caption(f"{aws['arn']}\n\nLogged in with {aws['method']}")
         if st.button("Log out", use_container_width=True):
             logout()
-
-        st.divider()
-        st.markdown("### Settings")
-        regions = sorted(session.get_available_regions("acm"))
-        default = session.region_name if session.region_name in regions else DEFAULT_REGION
-        region = st.selectbox("AWS region", regions, index=regions.index(default) if default in regions else 0,
-                              format_func=region_label)
-        dry_run = st.toggle("DRY_RUN", value=True, help="On: only prints write calls. Off: makes real changes.")
-        st.write("DRY_RUN = **True**" if dry_run else "DRY_RUN = **False** ⚠️")
 
     tab_dash, tab_run = st.tabs(["📊 Dashboard", "▶ Run renewal"])
     with tab_dash:
